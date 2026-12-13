@@ -44,11 +44,13 @@ namespace theme.upNext
     ' overview's width.
     const TAG_GAP = 10
     const OVERVIEW_WIDTH = 620
-    ' Play Now 260 px at rest and 360 lit, the countdown ring 56 px to its
-    ' right; 18 px under them Keep Watching (330 px) and Back (200 px), 20
-    ' px apart.
+    ' Play Next Up at least 260 px at rest and 360 lit, wider to give a
+    ' longer label 40 px each side, the countdown ring 56 px to its right;
+    ' 18 px under them Keep Watching (at least 330 px, wider in the same
+    ' way) and Back (200 px), 20 px apart.
     const PLAY_NOW_REST = 260
     const PLAY_NOW_LIT = 360
+    const PLAY_NOW_PADDING = 40
     const KEEP_WATCHING = 330
     const BACK = 200
     const BUTTON_HEIGHT = 76
@@ -96,15 +98,11 @@ namespace theme.upNext
     ' With focus in the row, the screen moves up until the row's captions
     ' clear this line (the safe area's bottom).
     const SAFE_BOTTOM = 1020
-    ' A shuffle's parts (tvOS's PlayerView): Pick Another, 56 px after Play
-    ' Now (its HStack spacing), the ring 56 px after it; Stop shuffling 12
-    ' px after the toggle; the "Shuffling <scope>" badge, a 36 px white 10%
-    ' capsule with 18 px of padding and its text at 78%, 14 px above the
-    ' eyebrow; and a failed action's line at 70%, 12 px under Keep Watching
-    ' and Back. Pick Another is Keep Watching's width, as tvOS gives both
-    ' its 250 px frame.
+    ' As on tvOS and Android TV, Pick Another sits on its own row
+    ' between Play Next Up and the secondary actions. Stop shuffling
+    ' sits 12 px after the toggle. The badge sits 14 px above the
+    ' eyebrow. A failed action adds a line under the secondary actions.
     const PICK_ANOTHER = 330
-    const PICK_GAP = 56
     const STOP_GAP = 12
     const BADGE_HEIGHT = 36
     const BADGE_PADDING = 18
