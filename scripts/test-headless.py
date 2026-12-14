@@ -60,14 +60,20 @@ SHARDS = [
     # The sidecar specs outgrew a shard shared with api and dev once the
     # sidecar lanes and retries arrived.
     ("player-sidecars", ["player/captionSidecars.spec.bs"]),
+    ("player-caption-switching", ["player/captionSwitching.spec.bs"]),
     ("core", ["api", "deeplink", "dev", "memory", "nav", "platform"]),
     ("detail", ["views/detailScreen.spec.bs", "onboarding", "storage", "theme", "util", "diagnostics", "smoke.spec.bs"]),
     ("detail-tracks", ["views/detailTracks.spec.bs", "auth", "control"]),
+    # The pairing screens and dialogs push the views shard over its heap limit.
+    ("views-accounts", ["views/accountsScreen.spec.bs", "views/firstRun.spec.bs",
+                        "views/serversScreen.spec.bs", "views/signInNearbyHint.spec.bs"]),
     ("views", ["views"]),
     # The multi-episode row specs build detail pages; the views shard sat at
     # its heap limit without them.
     ("detail-ranges", ["views/detailEpisodeRange.spec.bs"]),
     ("player", ["player"]),
+    # These two groups construct a player for every rendition or track.
+    ("player-tracks", ["player/hlsRenditions.spec.bs", "player/nativeSubtitles.spec.bs"]),
     # The player shard sat at its heap limit (it ran out at 1,900 MB before
     # the shared catalog arrived), and the catalog's larger tables tipped it
     # over on CI: the card overlay specs run on their own.

@@ -114,14 +114,14 @@ namespace storage
 
     ' The record of a fresh install.
     function empty() as Object
-        record = { version: VERSION, origin: "", deviceId: "", pairingKey: "", serverName: "", serverLabel: "", servers: [], accounts: [], launchBehavior: "", launchOffer: false, usedAt: 0, unreadAccounts: false }
+        record = { sync: { boxes: [], logout: [], relay: "" }, version: VERSION, origin: "", deviceId: "", pairingKey: "", serverName: "", serverLabel: "", servers: [], accounts: [], launchBehavior: "", launchOffer: false, usedAt: 0, unreadAccounts: false }
         unpack(record, invalid)
         return record
     end function
 
     ' An account with nothing but its ID and server.
     function newAccount(id as String, origin as String, now = 0 as Integer) as Object
-        return { id: id, origin: origin, serverUserId: "", username: "", accessToken: "", refreshToken: "", expiresAt: 0, refreshAt: 0, profileId: "", profileTokens: [], profiles: [], maxProfiles: 0, addedAt: now, usedAt: now, legacyKeys: false }
+        return { id: id, origin: origin, paired: invalid, serverUserId: "", username: "", accessToken: "", refreshToken: "", expiresAt: 0, refreshAt: 0, profileId: "", profileTokens: [], profiles: [], maxProfiles: 0, addedAt: now, usedAt: now, legacyKeys: false }
     end function
 
     ' The most accounts one companion session can sign in without the
@@ -149,13 +149,14 @@ namespace storage
         if record.accountId = "" then return invalid
         tokens = []
         tokens.Append(record.profileTokens)
-        return { id: record.accountId, origin: record.origin, serverUserId: record.serverUserId, username: record.username, accessToken: record.accessToken, refreshToken: record.refreshToken, expiresAt: record.expiresAt, refreshAt: record.refreshAt, profileId: record.profileId, profileTokens: tokens, profiles: record.profiles, maxProfiles: record.maxProfiles, addedAt: record.addedAt, usedAt: now, legacyKeys: record.legacyKeys }
+        return { id: record.accountId, origin: record.origin, paired: record.paired, serverUserId: record.serverUserId, username: record.username, accessToken: record.accessToken, refreshToken: record.refreshToken, expiresAt: record.expiresAt, refreshAt: record.refreshAt, profileId: record.profileId, profileTokens: tokens, profiles: record.profiles, maxProfiles: record.maxProfiles, addedAt: record.addedAt, usedAt: now, legacyKeys: record.legacyKeys }
     end function
 
     ' Makes account (packed) the record's active one; invalid clears it.
     sub unpack(record as Object, account as Dynamic)
         if account = invalid then account = newAccount("", "")
         record.accountId = account.id
+        record.paired = account.paired
         record.serverUserId = account.serverUserId
         record.username = account.username
         record.accessToken = account.accessToken
@@ -191,6 +192,10 @@ namespace storage
     ' account. accountsRaw is ACCOUNTS_SECTION's.
     function decode(raw as Object, accountsRaw = {} as Object) as Object
         record = empty()
+        if util.isString(accountsRaw.sync) and Left(accountsRaw.sync, 1) = "{"
+            saved = ParseJson(accountsRaw.sync)
+            if util.isObject(saved) and type(saved.boxes) = "roArray" and type(saved.logout) = "roArray" and util.isString(saved.relay) then record.sync = saved
+        end if
         record.version = versionOf(raw)
         if record.version < VERSION then record.version = VERSION
         origin = api.request.baseUrl(raw.origin)
@@ -204,6 +209,20 @@ namespace storage
         servers = decodeServers(accountsRaw[SERVERS_KEY])
         accounts = decodeAccounts(accountsRaw, servers)
         record.unreadAccounts = unreadAccounts(accountsRaw)
+        ' Approval commits the selection with the account rows. The device
+        ' section can still hold the previous server and ID after a failed
+        ' flush. Older records have no selection and keep using that section.
+        active = boundedText(raw.active, MAX_ID_BYTES)
+        if accountsRaw.selected <> invalid
+            for each account in accounts
+                if account.id = accountsRaw.selected
+                    record.committedSelection = true
+                    active = account.id
+                    record.origin = account.origin
+                    exit for
+                end if
+            end for
+        end if
         ' The active server's entry, if it has one, names it.
         for i = 0 to servers.Count() - 1
             if servers[i].origin = record.origin
@@ -217,8 +236,6 @@ namespace storage
             servers.Pop()
         end while
         record.servers = servers
-        active = ""
-        if record.origin <> "" then active = boundedText(raw.active, MAX_ID_BYTES)
         others = []
         for each account in accounts
             if active <> "" and account.id = active and account.origin = record.origin
@@ -256,6 +273,8 @@ namespace storage
         entries = accountEntries(savedAccounts(record, now), list)
         while true
             raw = {}
+            if util.isTrue(record.committedSelection) and record.accountId <> "" then raw.selected = record.accountId
+            if hasSync(record) then raw.sync = FormatJson(record.sync)
             if list.Count() > 0 then raw[SERVERS_KEY] = FormatJson(list)
             for each item in entries
                 raw[item.key] = FormatJson(item.entry)
@@ -300,6 +319,19 @@ namespace storage
         return accounts
     end function
 
+    function hasSync(record as Object) as Boolean
+        return util.isObject(record.sync) and (record.sync.boxes.Count() > 0 or record.sync.logout.Count() > 0 or record.sync.relay <> "")
+    end function
+
+    ' Pairings can outlive the reader or work without a hosted inbox.
+    function hasPairedAccount(record as Object) as Boolean
+        if record.paired <> invalid then return true
+        for each account in record.accounts
+            if account.paired <> invalid then return true
+        end for
+        return false
+    end function
+
     ' The entries ACCOUNTS_SECTION keeps for accounts, in their order: each
     ' account once, on a server list holds, at most MAX_ACCOUNTS.
     function accountEntries(accounts as Object, list as Object) as Object
@@ -325,8 +357,23 @@ namespace storage
     ' section 4). The accounts are as stored now; the next one is taken at
     ' the most an entry can hold, on its server, newly saved under the
     ' longest name and label, as the active account and server.
+    function canKeepAll(record as Object, now as Integer, raw = invalid as Dynamic) as Boolean
+        if raw = invalid then raw = encodeAccounts(record, now)
+        if bytes(raw) > ACCOUNTS_BUDGET_BYTES then return false
+        for each account in savedAccounts(record, now)
+            entry = decodeAccount(account.id, raw[ACCOUNT_PREFIX + account.id])
+            if entry = invalid or entry.accessToken <> account.accessToken or entry.refreshToken <> account.refreshToken then return false
+        end for
+        return true
+    end function
+
+    function samePairing(a as Dynamic, b as Dynamic) as Boolean
+        if a = invalid or b = invalid then return a = invalid and b = invalid
+        return a.device = b.device and a.server = b.server and a.account = b.account and a.joined = b.joined
+    end function
+
     function roomForSignIn(record as Object, ids as Object, origin as String, now = 0 as Integer) as Boolean
-        if ids.Count() = 0 then return true
+        if ids.Count() = 0 and not hasSync(record) then return true
         incoming = newAccount(string(MAX_ID_BYTES, "i"), origin, now)
         incoming.serverUserId = string(MAX_ID_BYTES, "u")
         incoming.username = string(MAX_NAME_BYTES, "n")
@@ -343,7 +390,7 @@ namespace storage
         end for
         accounts = [incoming]
         accounts.Append(savedAccounts(record, now))
-        return keepsSessions(list, accounts, ids)
+        return keepsSessions(record, list, accounts, ids)
     end function
 
     ' Whether encodeAccounts, given list and accounts, keeps the session of
@@ -351,7 +398,7 @@ namespace storage
     ' the sessions of the entries after the last of those, before it takes
     ' any of theirs; so they keep theirs when that leaves enough room. One
     ' that list or MAX_ACCOUNTS leaves out keeps nothing.
-    function keepsSessions(list as Object, accounts as Object, ids as Object) as Boolean
+    function keepsSessions(record as Object, list as Object, accounts as Object, ids as Object) as Boolean
         wanted = 0
         for each account in accounts
             if util.isObject(account) and util.isString(account.id) and ids.DoesExist(account.id) then wanted = wanted + 1
@@ -365,7 +412,8 @@ namespace storage
             end if
         end for
         if wanted > 0 then return false
-        raw = {}
+        raw = { selected: accounts[0].id }
+        if hasSync(record) then raw.sync = FormatJson(record.sync)
         if list.Count() > 0 then raw[SERVERS_KEY] = FormatJson(list)
         for i = 0 to entries.Count() - 1
             entry = {}
@@ -427,8 +475,10 @@ namespace storage
                 if not section.Delete(key) then ok = false
             end if
         end for
-        if not section.Flush() then ok = false
-        return ok
+        ' A refused key must never flush the other keys of an approval.
+        ' A retry reconciles every key before attempting another flush.
+        if not ok then return false
+        return section.Flush()
     end function
 
     ' The only writer's hold on the section (ApiTask). A failed save leaves
@@ -449,6 +499,11 @@ namespace storage
             store.delay = 0
             return true
         end if
+        retryLater(store, now)
+        return false
+    end function
+
+    sub retryLater(store as Object, now as Integer)
         store.dirty = true
         store.failedAt = now
         if store.delay = 0
@@ -457,8 +512,7 @@ namespace storage
             store.delay = store.delay * 2
             if store.delay > MAX_RETRY_MS then store.delay = MAX_RETRY_MS
         end if
-        return false
-    end function
+    end sub
 
     ' Milliseconds from now until a dirty writer's retry, 0 once it is due,
     ' or invalid when the writer is clean. A clock that went back since the
@@ -600,6 +654,10 @@ namespace storage
         origin = api.request.baseUrl(entry.server)
         if origin = invalid or origin <> entry.server then return invalid
         account = newAccount(id, origin, seconds(entry.added_at))
+        if entry.paired <> invalid
+            if not util.isObject(entry.paired) or not isDeviceId(entry.paired.device) or not util.isString(entry.paired.server) or not util.isString(entry.paired.account) or not util.isString(entry.paired.joined) then return invalid
+            account.paired = entry.paired
+        end if
         account.usedAt = seconds(entry.used_at)
         account.serverUserId = boundedText(entry.user, MAX_ID_BYTES)
         account.username = boundedText(entry.username, MAX_NAME_BYTES)
@@ -625,6 +683,7 @@ namespace storage
         origin = api.request.baseUrl(account.origin)
         if origin = invalid or origin <> account.origin or not fits(origin, MAX_ORIGIN_BYTES) then return invalid
         out = { server: origin }
+        if account.paired <> invalid then out.paired = account.paired
         put(out, "user", account.serverUserId, MAX_ID_BYTES)
         put(out, "username", account.username, MAX_NAME_BYTES)
         put(out, "profile", account.profileId, MAX_ID_BYTES)
@@ -672,7 +731,11 @@ namespace storage
         for each entry in list
             if util.isObject(entry)
                 id = boundedText(entry.id, MAX_ID_BYTES)
-                if id <> "" and out.Count() < MAX_PROFILES then out.Push({ id: id, name: boundedText(entry.name, MAX_NAME_BYTES), hasPin: entry.pin = true, isChild: util.optionalBoolean(entry.child), isPrimary: entry.primary = true, avatarUrl: boundedText(entry.avatar, MAX_AVATAR_BYTES) })
+                if id <> "" and out.Count() < MAX_PROFILES
+                    profile = { id: id, name: boundedText(entry.name, MAX_NAME_BYTES), hasPin: entry.pin = true, isChild: util.optionalBoolean(entry.child), isPrimary: entry.primary = true, avatarUrl: boundedText(entry.avatar, MAX_AVATAR_BYTES) }
+                    if boundedText(entry.sync_id, MAX_ID_BYTES) <> "" then profile.syncId = entry.sync_id
+                    out.Push(profile)
+                end if
             end if
         end for
         return out
@@ -685,6 +748,7 @@ namespace storage
         for each profile in list
             if util.isObject(profile) and boundedText(profile.id, MAX_ID_BYTES) <> "" and out.Count() < MAX_PROFILES
                 entry = { id: profile.id }
+                put(entry, "sync_id", profile.syncId, MAX_ID_BYTES)
                 put(entry, "name", profile.name, MAX_NAME_BYTES)
                 put(entry, "avatar", profile.avatarUrl, MAX_AVATAR_BYTES)
                 if util.isTrue(profile.hasPin) then entry.pin = true
