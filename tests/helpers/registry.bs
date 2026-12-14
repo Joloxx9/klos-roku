@@ -39,7 +39,7 @@ namespace tests.registry
             end function,
             Flush: function() as Boolean
                 m.flushes = m.flushes + 1
-                if not m.flushResult or m.failFlush = m.flushes then return false
+                if not m.flushResult then return false
                 m.durable = {}
                 m.durable.Append(m.data)
                 return true
