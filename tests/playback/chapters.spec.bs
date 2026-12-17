@@ -29,10 +29,7 @@ namespace tests
         end function
 
         function tab(model as Object, key as String) as Dynamic
-            for each entry in model.tabs
-                if entry.key = key then return entry
-            end for
-            return invalid
+            return model.pages[key]
         end function
 
         '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -101,33 +98,36 @@ namespace tests
         end sub
 
         '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-        @describe("Options")
+        @describe("menus")
         '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
-        @it("adds Chapters as the last tab only when the version has chapters")
+        @it("leads Playback with a Chapters row, which opens the cards, only when the version has chapters")
         sub _()
             model = playback.options.model(m.state(), m.copy())
-            last = model.tabs[model.tabs.Count() - 1]
-            m.assertEqual(last.key, "chapters")
-            m.assertEqual(last.label, "Chapters")
-            m.assertEqual(last.columns[0].title, "Chapters")
-            m.assertInvalid(m.tab(playback.options.model(m.state({ chapters: [] }), m.copy()), "chapters"))
-            m.assertInvalid(m.tab(playback.options.model(m.state({ chapters: invalid }), m.copy()), "chapters"))
+            first = model.pages.playback.sections[0].rows[0]
+            m.assertEqual([first.label, first.opens, first.icon], ["Chapters", "chapters", "chapters"])
+            m.assertEqual(model.pages.chapters.type, "cards")
+            for each chapters in [[], invalid]
+                model = playback.options.model(m.state({ chapters: chapters }), m.copy())
+                m.assertInvalid(m.tab(model, "chapters"))
+                m.assertEqual(model.pages.playback.sections[0].rows[0].label, "Info")
+            end for
         end sub
 
-        @it("lists each chapter's number, title, and start, naming an untitled one by its place")
+        @it("gives each card its number, title, start time, and start in seconds, naming an untitled one by its place")
         sub _()
-            rows = m.tab(playback.options.model(m.state({ position: 700 }), m.copy()), "chapters").columns[0].rows
+            cards = m.tab(playback.options.model(m.state({ position: 700 }), m.copy()), "chapters").cards
             out = []
-            for each row in rows
-                out.Push([row.style, row.detail, row.label, row.trailing, row.checked, row.value])
+            for each card in cards
+                out.Push([card.kind, card.number, card.title, card.time, card.checked, card.value])
             end for
             m.assertEqual(out, [["chapter", "01", "Opening", "0:00", false, 0], ["chapter", "02", "Chapter 2", "10:00", true, 1], ["chapter", "03", "The Heist", "25:00", false, 2]])
-            m.assertEqual(rows[1].speech, "Chapter 2, 10:00, playing")
-            m.assertEqual(rows[0].speech, "Opening, 0:00")
+            m.same([cards[0].start, cards[1].start, cards[2].start], [0, 600, 1500.5])
+            m.assertEqual(cards[1].speech, "Chapter 2, 10:00, playing")
+            m.assertEqual(cards[0].speech, "Opening, 0:00")
         end sub
 
-        @it("shows the chapter playing last in Info's STREAM, not before the first begins")
+        @it("shows the chapter playing last in Info's NOW PLAYING, not before the first begins")
         sub _()
             items = m.tab(playback.options.model(m.state({ position: 1600 }), m.copy()), "info").columns[1].items
             last = items[items.Count() - 1]

@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Write the player's generated art into images/player/ (spec section 5.7, tvOS's sizes).
 
-  capsule_{66,46,62,84}_{fill,ring}_{fhd,hd}.9.png, capsule_36_fill_{fhd,hd}.9.png
+  capsule_{66,46,62,84}_{fill,ring}_{fhd,hd}.9.png, capsule_{36,30}_fill_{fhd,hd}.9.png
                           capsules of exactly that height, filled or as a 1 px
-                          outline: the round buttons (66), the rate chip and busy capsule (36), the
-                          Options tabs (46), the error buttons (62, its ring
+                          outline: the transport's buttons (66), the rate chip and busy capsule (36),
+                          a chapter card's time (30), tabs (46), the error buttons (62, its ring
                           the 4 px focus stroke), and the hold indicator's chip (84)
   capsule_26_ring_{fhd,hd}.9.png
-                          the Info pane's outlined badges
+                          Info's outlined badges
   capsule_44_{fill,ring}_{fhd,hd}.9.png
                           Up Next's auto-play toggle outline (2 px)
   rounded_{8,10,20,28}_fill_{fhd,hd}.9.png, rounded_28_ring_{fhd,hd}.9.png
                           rounded rectangles, the 28 also as a 1 px outline: track
-                          rows (8), setting rows (10), the preview card (20), and
-                          the Options panel, its picker, and the notice card (28)
-  frame_14_{fhd,hd}.9.png the preview thumbnail's corners outside radius 14,
+                          rows (8), setting rows (10), the preview card and a
+                          chapter card (20), and the menus, their pickers, and the
+                          notice card (28)
+  frame_14_{fhd,hd}.9.png a preview or chapter thumbnail's corners outside radius 14,
                           tinted to the card's colour
   knob.png, knob_scrub.png
                           the scrubber's 30 px knob, and the 42 px knob with
@@ -23,10 +24,16 @@
                           clear to 94% with a cubic ease-out, covering the
                           series, title, tag, scrubber, times, and buttons
   play.png, pause.png     44 px glyphs (tvOS's 30 pt play.fill and pause.fill)
-  skip_back.png, skip_forward.png, up_next.png, options.png, close.png
+  skip_back.png, skip_forward.png, up_next.png, close.png
                           36 px glyphs (25 pt): a circular arrow each way with
-                          room for the skip interval, stacked cards
-                          (rectangle.stack.fill), three sliders, and a cross
+                          room for the skip interval, Next Up's forward.end.fill,
+                          and a cross
+  audio.png, subtitles.png, playback.png
+                          the menu buttons' 36 px glyphs: speaker.wave.2,
+                          captions.bubble, and slider.horizontal.3
+  chapters.png, info_row.png, stats.png, search.png
+                          the menu rows' rectangle.stack, info.circle, chart.bar,
+                          and magnifyingglass outlines, 36 px
   seek_back.png, seek_forward.png
                           the rate chips' double triangles (backward.fill,
                           forward.fill), 40x28
@@ -159,19 +166,73 @@ def skip_arrow(mirror):
     return glyph(36, ring, head)
 
 
-def stack():
-    """rectangle.stack.fill: a filled card with two narrower edges behind it."""
-    return glyph(36, lambda x, y: in_rounded_rect(x, y, 6, 19, 42, 42, 4),
-                 lambda x, y: in_rounded_rect(x, y, 10, 12.5, 38, 16, 1.6),
-                 lambda x, y: in_rounded_rect(x, y, 14, 6, 34, 9.5, 1.6))
-
-
 def sliders():
     shapes = []
     for row, knob in ((12, 31), (24, 15), (36, 27)):
         shapes.append(lambda x, y, row=row: near_segment(x, y, (5, row), (43, row), 2.2))
         shapes.append(lambda x, y, row=row, knob=knob: math.hypot(x - knob, y - row) <= 5.6)
     return glyph(36, *shapes)
+
+
+def speaker():
+    """speaker.wave.2: a speaker cone and two arcs of sound."""
+    def wave(radius):
+        def covered(x, y):
+            if abs(math.hypot(x - 21, y - 24) - radius) > 1.9:
+                return False
+            return abs(math.degrees(math.atan2(y - 24, x - 21))) <= 48
+        return covered
+    return glyph(36, lambda x, y: in_rounded_rect(x, y, 3, 17, 11, 31, 1.5),
+                 lambda x, y: in_polygon(x, y, [(10, 17), (21, 8), (21, 40), (10, 31)]),
+                 wave(9), wave(17))
+
+
+def captions():
+    """captions.bubble: a speech bubble outline holding two lines of text."""
+    def bubble(x, y):
+        return in_rounded_rect(x, y, 3, 7, 45, 37, 7) and not in_rounded_rect(x, y, 6.4, 10.4, 41.6, 33.6, 3.8)
+    return glyph(36, bubble, lambda x, y: in_polygon(x, y, [(11, 35), (11, 44), (21, 35)]),
+                 lambda x, y: near_segment(x, y, (13, 18), (21, 18), 1.8),
+                 lambda x, y: near_segment(x, y, (26, 18), (35, 18), 1.8),
+                 lambda x, y: near_segment(x, y, (13, 26), (29, 26), 1.8),
+                 lambda x, y: near_segment(x, y, (34, 26), (35, 26), 1.8))
+
+
+def outline(left, top, right, bottom, radius, stroke):
+    """A rounded rectangle's outline, stroke design units wide."""
+    return lambda x, y: (in_rounded_rect(x, y, left, top, right, bottom, radius)
+                         and not in_rounded_rect(x, y, left + stroke, top + stroke, right - stroke,
+                                                 bottom - stroke, max(radius - stroke, 0.5)))
+
+
+def chart():
+    """chart.bar: three outlined bars of rising height."""
+    return glyph(36, outline(5, 26, 15, 43, 2.5, 3), outline(19, 8, 29, 43, 2.5, 3), outline(33, 17, 43, 43, 2.5, 3))
+
+
+def stack_outline():
+    """rectangle.stack: an outlined card with two narrower edges behind it."""
+    return glyph(36, outline(5, 18, 43, 43, 5, 3),
+                 lambda x, y: in_rounded_rect(x, y, 10, 11.5, 38, 14.5, 1.5),
+                 lambda x, y: in_rounded_rect(x, y, 15, 5, 33, 8, 1.5))
+
+
+def info_outline():
+    """info.circle: a ring with the i inside."""
+    return glyph(36, lambda x, y: abs(math.hypot(x - 24, y - 24) - 19.5) <= 1.7,
+                 lambda x, y: in_rounded_rect(x, y, 22, 21, 26, 34, 1.6),
+                 lambda x, y: math.hypot(x - 24, y - 15.5) <= 2.6)
+
+
+def forward_end(size):
+    """forward.end.fill: a triangle against a bar."""
+    return glyph(size, lambda x, y: in_polygon(x, y, [(8, 8), (8, 40), (33, 24)]), lambda x, y: in_rounded_rect(x, y, 35, 8, 41, 40, 1.5))
+
+
+def magnifier():
+    """magnifyingglass: a ring and its handle."""
+    return glyph(36, lambda x, y: abs(math.hypot(x - 20, y - 20) - 12.5) <= 2.6,
+                 lambda x, y: near_segment(x, y, (29.5, 29.5), (41, 41), 3.2))
 
 
 def cross():
@@ -186,7 +247,7 @@ def seek(mirror):
 
 
 def skip_end():
-    return glyph(30, lambda x, y: in_polygon(x, y, [(8, 8), (8, 40), (33, 24)]), lambda x, y: in_rounded_rect(x, y, 35, 8, 41, 40, 1.5))
+    return forward_end(30)
 
 
 def check():
@@ -277,6 +338,7 @@ def controls_gradient():
 def images():
     yield from capsule(66)
     yield from capsule(36, rings=(0,))
+    yield from capsule(30, rings=(0,))
     yield from capsule(46)
     yield from capsule(62, rings=(0, 4))
     yield from capsule(84)
@@ -293,8 +355,14 @@ def images():
     yield "pause.png", pause()
     yield "skip_back.png", skip_arrow(False)
     yield "skip_forward.png", skip_arrow(True)
-    yield "up_next.png", stack()
-    yield "options.png", sliders()
+    yield "up_next.png", forward_end(36)
+    yield "chapters.png", stack_outline()
+    yield "info_row.png", info_outline()
+    yield "playback.png", sliders()
+    yield "audio.png", speaker()
+    yield "subtitles.png", captions()
+    yield "stats.png", chart()
+    yield "search.png", magnifier()
     yield "close.png", cross()
     yield "seek_back.png", seek(True)
     yield "seek_forward.png", seek(False)
