@@ -1,0 +1,49 @@
+name: klos-roku
+
+# Builds the Kłos Roku channel (fork/apply-brand.sh) and publishes the zip as a
+# prerelease. Sideload it from the Roku's developer page (http://<roku-ip>,
+# after enabling developer mode). Runs on every push to main and on demand.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: klos-roku
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SILO_VERSION: '1.0.0'
+      SILO_BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Apply the Kłos brand
+        run: fork/apply-brand.sh
+      - run: npm run build
+      - name: Stamp the build number
+        run: scripts/stamp-build-version.sh out/klos-roku.zip
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$SILO_VERSION" BUILD="$SILO_BUILD"
+          mkdir dist && cp out/klos-roku.zip "dist/klos-roku-${VERSION}-${BUILD}.zip"
+          gh release create "roku-v${VERSION}-build.${BUILD}" dist/*.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Kłos Roku v${VERSION} (build ${BUILD})" \
+            --notes "Unsigned channel zip of ${GITHUB_SHA::9}. Enable developer mode on the Roku, open http://<roku-ip> and upload the zip."
