@@ -120,6 +120,7 @@
     <script type="text/brighterscript" uri="pkg:/components/AppScenePlatform.bs" />
     <script type="text/brighterscript" uri="pkg:/components/AppSceneDeepLink.bs" />
     <script type="text/brighterscript" uri="pkg:/components/AppSceneControl.bs" />
+    <script type="text/brighterscript" uri="pkg:/components/AppSceneDevices.bs" />
     <script type="text/brighterscript" uri="pkg:/components/AppSceneCompanion.bs" />
     <script type="text/brighterscript" uri="pkg:/components/AppSceneConnection.bs" />
     <script type="text/brighterscript" uri="pkg:/components/AppSceneLaunch.bs" />
@@ -131,6 +132,8 @@
         <Group id="screens" />
         <!-- Watch Party's room panel over the player, while one is open
              (AppSceneWatchParty.bs). -->
+        <RemoteTransition id="transition" />
+        <Timer id="transitionWait" duration="30" repeat="false" />
         <Group id="watchPartyLayer" />
         <!-- RoomTask's way to the API client; in the scene so it reaches
              AppScene's router (AppSceneWatchParty.bs). -->

@@ -31,6 +31,7 @@ import "pkg:/source/playback/trickplay.bs"
 import "pkg:/source/playback/trickplayFetch.bs"
 import "pkg:/source/playback/upNext.bs"
 import "pkg:/source/playback/video.bs"
+import "pkg:/source/watchparty/catchup.bs"
 import "pkg:/source/util/i18n.bs"
 import "pkg:/source/util/log.bs"
 import "pkg:/source/util/redact.bs"
@@ -264,6 +265,10 @@ const HOLD_GAP = 16
 const TRACK_PREFS_OWNER = "trackPreferences"
 
 sub init()
+    m.seekSequence = 0
+    ' How long the video has stood still (noteStill).
+    m.stillMs = 0
+    m.stillSince = invalid
     m.video = m.top.findNode("video")
     ' The node's own agent, set before any content, keeps HttpHeaders off the
     ' global agent that Posters share (plan section 6.4).
@@ -816,21 +821,43 @@ sub onPreferences(event as Object)
     if body <> invalid and not m.autoplayWritten then savePreferencesCache({ preferences: m.preferences, preferencesAt: m.env.epoch() })
     if not m.autoplayChosen then setAutoplay(m.preferences.autoPlayNext)
     runUpNext({ type: "prompt", seconds: m.preferences.nextUpPromptSeconds })
-    ' An answer after begin keeps a party skipping nothing by itself, as
-    ' begin does (docs/watch-party.md section 4.10).
-    introMode = m.preferences.introSkipMode
-    autoSkipRecap = m.preferences.autoSkipRecap
-    autoSkipCredits = m.preferences.autoSkipCredits
-    if inParty()
-        introMode = partyIntroMode(introMode)
-        autoSkipRecap = false
-        autoSkipCredits = false
-    end if
-    if m.skip <> invalid and playback.skipIntro.modeOf(introMode) <> m.skip.mode then runSkip({ type: "mode", mode: introMode })
-    runRecap({ type: "autoSkip", value: autoSkipRecap })
-    runCredits({ type: "autoSkip", value: autoSkipCredits })
+    applyAutoSkips()
     applySkipSeconds()
     if m.waiting <> invalid then beginWaiting()
+end sub
+
+' What this player skips by itself: what the profile says when it plays
+' alone. A party and a Remote group skip nothing by themselves
+' (docs/watch-party.md section 4.10): in a group the others play on, and a
+' follower would be sent back. Both keep the pills to press.
+function autoSkips() as Object
+    skips = { intro: m.preferences.introSkipMode, recap: m.preferences.autoSkipRecap, credits: m.preferences.autoSkipCredits }
+    if not inParty() and not m.top.grouped then return skips
+    skips.recap = false
+    skips.credits = false
+    if inParty()
+        skips.intro = partyIntroMode(skips.intro)
+    else if playback.skipIntro.modeOf(skips.intro) = playback.skipIntro.ALWAYS
+        skips.intro = playback.skipIntro.ASK
+    end if
+    return skips
+end function
+
+' The preferences arrived after begin, or this screen joined or left a group.
+sub applyAutoSkips()
+    skips = autoSkips()
+    if m.skip <> invalid and playback.skipIntro.modeOf(skips.intro) <> m.skip.mode then runSkip({ type: "mode", mode: skips.intro })
+    runRecap({ type: "autoSkip", value: skips.recap })
+    runCredits({ type: "autoSkip", value: skips.credits })
+end sub
+
+sub onGrouped()
+    ' One event for every reducer, as in runSkip: where ranges overlap,
+    ' leaving a group inside them lands past them all (skipSeek).
+    if m.skipDepth = 0 then m.eventSeek = invalid
+    m.skipDepth = m.skipDepth + 1
+    applyAutoSkips()
+    m.skipDepth = m.skipDepth - 1
 end sub
 
 ' The profile's skip intervals, for the controls' back and forward steps.
@@ -875,6 +902,11 @@ sub onWatch(event as Object)
     ' The version Detail resolved (pinned when its Version button chose
     ' it), else the start path's.
     intent = playback.intent.fromWatch(result.body, m.itemId, nav.player.startFile(m.wanted), nav.player.pinnedFile(m.wanted) <> "", nav.player.editionOf(m.wanted))
+    if util.isObject(m.wanted) and util.isObject(m.wanted.transfer) and (intent = invalid or not intent.pinned or intent.fileId <> m.wanted.transfer.file_id)
+        m.flags.starting = false
+        showLocalError({ title: i18n.text("remote.devices.failed"), message: i18n.text("watchParty.player.versionUnavailable") }, false)
+        return
+    end if
     if intent = invalid
         m.flags.starting = false
         showLocalError({ title: "Can't play this title", message: "The server lists no file for it." }, false)
@@ -932,11 +964,10 @@ sub begin(intent as Object)
     ' A party skips nothing by itself, and has no Up Next, autoplay, or On
     ' Deck (docs/watch-party.md section 4.10).
     party = inParty()
-    introMode = m.preferences.introSkipMode
-    if party then introMode = partyIntroMode(introMode)
-    m.skip = playback.skipIntro.create(introMode, m.markers)
-    m.recap = playback.skipRecap.create(m.preferences.autoSkipRecap and not party, m.markers)
-    m.credits = playback.skipCredits.create(m.preferences.autoSkipCredits and not party, m.markers, intent.runtime, playback.skipCredits.carriedKey(carry))
+    skips = autoSkips()
+    m.skip = playback.skipIntro.create(skips.intro, m.markers)
+    m.recap = playback.skipRecap.create(skips.recap, m.markers)
+    m.credits = playback.skipCredits.create(skips.credits, m.markers, intent.runtime, playback.skipCredits.carriedKey(carry))
     if party then partySkipOffers()
     if not chained then carry = playback.upNext.newCarry()
     m.upNext = invalid
@@ -974,6 +1005,12 @@ sub begin(intent as Object)
     ' A phone's launch names its own position (nav.player.startAt).
     phoneStart = nav.player.startSecondsOf(m.wanted)
     if util.isNumber(phoneStart) then startPosition = phoneStart
+    ' A screen joining others aims ahead of them (devicesLaunch), never past
+    ' the end.
+    if util.isObject(m.wanted) and util.isObject(m.wanted.transfer) and util.isNumber(intent.runtime) and intent.runtime > 0 and startPosition > intent.runtime - watchparty.catchup.END_MARGIN_SECONDS
+        startPosition = intent.runtime - watchparty.catchup.END_MARGIN_SECONDS
+        if startPosition < m.wanted.transfer.position then startPosition = m.wanted.transfer.position
+    end if
     m.progressTimer.control = "start"
     ' Detail's Audio and Subtitles choices for the version it read, else the
     ' worker's audio (the version's effective track) and no subtitle.
@@ -994,6 +1031,10 @@ sub begin(intent as Object)
     ' defaults (Auto, no cap); a Quality choice replaces the quality for
     ' this title's session.
     play = { type: "play", intent: playIntent, quality: m.preferences.preferredQuality, bandwidthCapKbps: m.preferences.maxBitrateKbps, autoplay: nav.player.isAutoStart(m.wanted), catalogRuntime: intent.runtime, startPosition: startPosition, estimate: estimate }
+    if util.isObject(m.wanted) and util.isObject(m.wanted.transfer)
+        play.transfer = m.wanted.transfer
+        m.top.devicePlayback = true
+    end if
     ' A party's start mounts paused at the room's anchor (section 8.1),
     ' unless the room's command to play came first.
     if party
@@ -1057,6 +1098,7 @@ sub execute(command as Object)
     else if t = "retrack"
         retrack(command)
         settleTrackPicks(command.plan)
+        m.top.devicePlayback = true
     else if t = "seek"
         seekLoad(command.load, command.playerPosition)
     else if t = "refuseAudioCodec"
@@ -1210,7 +1252,7 @@ sub planLoaded(plan as Object)
         else
             m.pendingResolveNext = true
         end if
-        change = playback.options.afterStart(plan, m.version, playback.options.initialTracks(m.watch, m.preferences, m.picks), refusedSubtitles(), util.text(m.identity.server))
+        if not util.isObject(m.wanted) or not util.isObject(m.wanted.transfer) then change = playback.options.afterStart(plan, m.version, playback.options.initialTracks(m.watch, m.preferences, m.picks), refusedSubtitles(), util.text(m.identity.server))
         if change <> invalid and m.captionMode = playback.options.CAPTION_OFF and playback.options.burnsIn(plan, change.tracks)
             m.burnWanted = change.tracks.subtitle
             change = invalid
@@ -1495,6 +1537,7 @@ end function
 
 sub onVideoState()
     videoState = m.video.state
+    noteStill(videoState)
     log.info(LOG_TAG, "video state", { state: videoState, position_ms: Int(m.video.position * 1000), loaded: m.activeLoad <> invalid })
     #if debug
         devProbePlan()
@@ -1576,7 +1619,13 @@ sub onVideoState()
         runSkip({ type: "player", state: reducerEvent.state })
     end if
     ' The plan follows a caption mode that changed while its content loaded.
-    if firstFrame then followCaptions(true)
+    if firstFrame
+        followCaptions(true)
+        m.top.remotePresentation = true
+    end if
+    ' A paused load may never send another position after this callback.
+    if videoState = "paused" and util.isTrue(m.pausedRemoteSeek) then reportVideoPosition()
+    if videoState = "playing" or videoState = "paused" then m.top.devicePlayback = true
     refreshChrome()
 end sub
 
@@ -1604,7 +1653,7 @@ end sub
 ' plays.
 sub onVideoPosition()
     if m.leaving or m.activeLoad = invalid then return
-    dispatch({ type: "position", load: m.activeLoad, position: m.video.position })
+    if reportVideoPosition() then m.top.devicePlayback = true
     ' A Watch Party seek's landing (PlayerParty.bs).
     partySettlePosition()
     if m.state = invalid or m.state.plan = invalid or not m.state.plan.loadPlayed then return
@@ -1622,6 +1671,22 @@ sub onVideoPosition()
     if not seeking then runSkip({ type: "position", seconds: position })
     runUpNext({ type: "position", seconds: position })
 end sub
+
+' A paused reanchor briefly plays the replacement load before pausing it.
+' Only the matching load in the intended state can settle the command.
+function reportVideoPosition() as Boolean
+    if not util.isNumber(m.video.position) then return false
+    sequence = m.seekSequence
+    pausedSeek = util.isTrue(m.pausedRemoteSeek) and m.video.state = "paused"
+    dispatch({ type: "position", load: m.activeLoad, position: m.video.position, pausedSeek: pausedSeek })
+    if not util.isTrue(m.deviceSeek) or sequence <> m.seekSequence then return false
+    if m.state = invalid or m.state.plan = invalid or m.activeLoad <> m.state.plan.load or not m.state.plan.loadPlayed then return false
+    if util.isTrue(m.pausedRemoteSeek) and not pausedSeek then return false
+    if util.isNumber(m.state.seekTarget) or m.state.player.seeking or util.isNumber(partyPosition(invalid)) then return false
+    m.deviceSeek = false
+    m.pausedRemoteSeek = false
+    return true
+end function
 
 sub onVideoAudio()
     if m.leaving or m.activeLoad = invalid then return
@@ -2644,6 +2709,8 @@ sub showLocalError(copy as Object, retryable as Boolean, unreachable = false as 
     setControlRows([buttons], true, [copy.title, copy.message])
     m.errorPanel.visible = true
     m.errorVisible = true
+    m.top.remotePresentation = false
+    m.top.devicePlayback = false
     ' The attempt is over; a new one brings its own card.
     showBufferingPill(invalid)
     dispatchControls({ type: "hide" })
@@ -2864,7 +2931,7 @@ sub executeControl(command as Object)
     else if t = "seek"
         viewerSeek(command.position, util.isTrue(command.resume))
     else if t = "togglePause"
-        togglePause()
+        viewerToggle()
     else if t = "openMenu"
         openMenu(command.menu)
     else if t = "openUpNext"
@@ -2927,22 +2994,36 @@ sub onControlsTimer()
     dispatchControls({ type: "wake" })
 end sub
 
+' Play or Pause from the Roku remote, its keys or its voice button. AppScene
+' passes it on to the other screens of a Remote group.
+sub viewerToggle()
+    action = togglePause()
+    if action <> "" then m.top.viewerTransport = action
+end sub
+
 ' The content a newer load is about to replace (a renewal's reload waiting
 ' for its headers) is left as it is: the new load opens as the session
 ' decided, and resuming the old content would play its old position until
 ' then (hardware run 9, T1e).
-sub togglePause()
+' Gives what it told the Video node, "pause" or "play", or "" for nothing.
+function togglePause() as String
     if inParty()
         partyTransport("toggle")
-        return
+        return ""
     end if
-    if m.current <> invalid and m.activeLoad <> invalid and m.current.load <> m.activeLoad then return
+    if m.current <> invalid and m.activeLoad <> invalid and m.current.load <> m.activeLoad then return ""
     if m.video.state = "playing"
         m.video.control = "pause"
+        return "pause"
     else if m.video.state = "paused"
+        ' The viewer chose Play before the seek landed. Wait for its
+        ' position, but no longer require the Video node to pause again.
+        m.pausedRemoteSeek = false
         m.video.control = "resume"
+        return "play"
     end if
-end sub
+    return ""
+end function
 
 ' In Roku's "Instant replay" caption mode, captions show from a Replay to
 ' where it was pressed, then the mode returns (plan section 6.10). The
@@ -3450,6 +3531,7 @@ end sub
 sub hideSkip()
     if not m.skipButton.visible then return
     m.skipButton.visible = false
+    m.remoteOffers = invalid
     flagSkipPill("skipButton", "skipReturned", false, false)
 end sub
 
@@ -3573,6 +3655,7 @@ sub showSegment()
     ' Credits or another range, is a pill appearing: the controls take
     ' focus to it as to any (playback.controls onFlags).
     if offer <> "" and m.segmentOffer <> "" and offer <> m.segmentOffer then flagSkipPill("segmentButton", "segmentReturned", false, false)
+    if m.segmentButton.visible and (not shown or m.segmentOffer <> offer) then m.remoteOffers = invalid
     m.segmentOffer = offer
     m.segmentButton.visible = shown
     flagSkipPill("segmentButton", "segmentReturned", shown, timed)
@@ -3626,7 +3709,7 @@ end sub
 ' pill for a range it leaves goes, and one for a range it lands in shows.
 ' The seek goes out first, so an automatic skip of a range it lands in
 ' wins over it.
-sub viewerSeek(position as Dynamic, resume = false as Boolean)
+sub viewerSeek(position as Dynamic, resume = false as Boolean, pausedRemote = false as Boolean)
     ' A seek stays with this item, as Keep Watching does: a shuffle's
     ' advance still out is given up first (upNextStay), which opens the
     ' panel again for the seek to close or replay from.
@@ -3637,7 +3720,7 @@ sub viewerSeek(position as Dynamic, resume = false as Boolean)
         return
     end if
     if m.upNext <> invalid and playback.upNext.isOpen(m.upNext) then upNextStay("keepWatching")
-    commitSeek(position, resume)
+    commitSeek(position, resume, pausedRemote)
     runSkip({ type: "seek", seconds: position })
 end sub
 
@@ -3651,14 +3734,20 @@ end function
 ' local seek or a seek_reanchor).
 ' resume: Play committed the seek while paused, so a load the seek opens
 ' plays (playback.session.onSeekTo).
-sub commitSeek(position as Dynamic, resume = false as Boolean)
+sub commitSeek(position as Dynamic, resume = false as Boolean, pausedRemote = false as Boolean)
     ' In a party a permitted seek is a request; the room's command moves the
     ' player (docs/watch-party.md section 4.10).
     if inParty()
         partyTransport("seek", position)
         return
     end if
+    ' Playing can resume before Video reports the landing position.
+    ' reportVideoPosition clears this flag for the most recent seek.
+    m.seekSequence = m.seekSequence + 1
+    m.deviceSeek = true
+    m.pausedRemoteSeek = pausedRemote
     dispatch({ type: "seekTo", position: position, resume: resume })
+    m.top.devicePlayback = true
 end sub
 
 ' The skip pills' fills and Up Next's end countdown.
@@ -3861,6 +3950,7 @@ end sub
 sub closeUpNext()
     panel = m.upNextPanel
     if panel = invalid then return
+    m.remoteOffers = invalid
     m.upNextPanel = invalid
     m.upNextLayer.removeChild(panel)
     setVideoBox(invalid)
@@ -4066,6 +4156,8 @@ sub clearSession()
     m.unshownSubtitle = ""
     m.subtitleNoticed = ""
     m.pauseLoad = invalid
+    m.deviceSeek = false
+    m.pausedRemoteSeek = false
     m.flags = newFlags()
     m.noticeClock = playback.player.newNoticeClock(0)
     m.overlayWatch = { played: false, audio: "", subtitle: "" }

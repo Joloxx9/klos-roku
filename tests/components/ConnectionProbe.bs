@@ -25,6 +25,9 @@ function apiSend(request as Object, handle as Object) as String
     return id
 end function
 
+sub devicesRefresh()
+end sub
+
 sub platformPublish(_event as Object)
 end sub
 
@@ -69,6 +72,10 @@ end sub
 
 sub probeQuiet(_args = invalid as Dynamic)
     onConnectionQuiet()
+end sub
+
+sub probeCapsDue(_args = invalid as Dynamic)
+    connectionCheck()
 end sub
 
 sub probeRetestDue(_args = invalid as Dynamic)
@@ -122,6 +129,8 @@ function probeState(_args = invalid as Dynamic) as Object
         quietRunning: m.connTimer.control = "start",
         wakeRunning: m.connWakeTimer.control = "start",
         wakeDuration: m.connWakeTimer.duration,
+        capsRunning: m.connCapsTimer.control = "start",
+        capsDuration: m.connCapsTimer.duration,
         estimate: connectionEstimate(),
         published: m.top.playbackConnection
     }

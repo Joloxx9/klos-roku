@@ -1,3 +1,9 @@
+import "pkg:/components/theme/helpers.bs"
+import "pkg:/source/tests/helpers/catalog.bs"
+import "pkg:/source/tests/helpers/playback.bs"
+import "pkg:/source/tests/helpers/playerCaptions.bs"
+import "pkg:/source/tests/helpers/scene.bs"
+
 namespace tests
 
     ' The player as a SiloControl receiver sees it
@@ -14,6 +20,15 @@ namespace tests
             snapshot = node.callFunc("remoteState")
             m.assertTrue(snapshot.isLoading)
             m.assertEqual(snapshot.title, "Loading")
+        end sub
+
+        @it("keeps a prepared plan loading until this title presents its first frame")
+        sub _()
+            node = m.player()
+            node.callFunc("probeStart", { subtitle: { mode: "off" }, captionMode: "Off", carried: [], starting: true })
+            m.assertTrue(node.callFunc("remoteState").isLoading)
+            node.callFunc("probeStart", { subtitle: { mode: "off" }, captionMode: "Off", carried: [] })
+            m.assertFalse(node.callFunc("remoteState").isLoading)
         end sub
 
         @it("names subtitles by their combined index and marks the selected one")
@@ -44,7 +59,258 @@ namespace tests
             m.assertEqual(body.nextEpisodeTitle, "The Variant")
         end sub
 
+        @it("opens a direct item entry with Start Over and no transfer intent")
+        sub _()
+            tests.scene.reset()
+            m.top.callFunc("sceneSession", { status: "signed_in", origin: "https://silo.example", accountId: "account", profile: { id: "viewer" } })
+            theme.install()
+            node = m.top.createChild("Player")
+            node.entry = { params: { itemId: "movie", startOver: true } }
+            node.callFunc("onShow", { first: true })
+            tests.scene.answer(tests.scene.sent()[1], { items: [] })
+            tests.scene.answer(tests.scene.last("/api/v2/watch/movie"), tests.catalogData.selectionWatch({ content_id: "movie" }))
+            start = invalid
+            for each entry in tests.scene.sent()
+                if entry.request.playback = "start" then start = entry.request.command
+            end for
+            m.top.removeChild(node)
+            tests.scene.reset()
+            m.assertNotInvalid(start)
+            if start <> invalid then m.assertEqual(start.start_position, 0#)
+        end sub
+
+        @it("names the plan's subtitle for the next screen whatever this Roku's caption mode is")
+        sub _()
+            node = m.player()
+            node.callFunc("probeStart", { subtitle: m.english(), captionMode: "Off", carried: ["file:42:subtitle:0"], seekable: true })
+            body = node.callFunc("deviceState").body
+            m.assertEqual(body.subtitle_track_id, "file:42:subtitle:0")
+            m.assertFalse(body.subtitles_off)
+            ' Captions Off asks for a plan without a burned in track.
+            burned = m.burning("Off")
+            burned.callFunc("probeCaption", "Off")
+            burned.callFunc("probeLoad", { subtitle: { mode: "burn_in", track_id: "file:42:subtitle:2" } })
+            burned.callFunc("probeRetrack", { mode: "off" })
+            body = burned.callFunc("deviceState").body
+            m.assertEqual(body.subtitle_track_id, "file:42:subtitle:2")
+            m.assertFalse(body.subtitles_off)
+            chosen = m.showingEnglish()
+            chosen.callFunc("probeChoose", { kind: "subtitle", value: "" })
+            chosen.callFunc("probeRetrack", { mode: "off" })
+            body = chosen.callFunc("deviceState").body
+            m.assertTrue(body.subtitles_off)
+            m.assertFalse(body.DoesExist("subtitle_track_id"))
+        end sub
+
+        @it("tells a group when Up Next holds the player and when the next episode is on its way")
+        sub _()
+            node = m.playingOff()
+            m.assertFalse(node.callFunc("deviceState").upNext)
+            node.callFunc("probeCredits", { next: true })
+            node.callFunc("probeKey", "OK", true)
+            node.callFunc("probeKey", "OK", false)
+            m.assertTrue(node.callFunc("deviceState").upNext)
+            m.assertFalse(node.callFunc("deviceState").advancing)
+            node = m.playingOff()
+            node.callFunc("probeCredits", { next: true })
+            m.assertTrue(node.callFunc("probeEnded").upNext)
+            sample = node.callFunc("deviceState")
+            m.assertTrue(sample.ended)
+            m.assertTrue(sample.advancing)
+            node.callFunc("probeUpNextAction", "playNow")
+            sample = node.callFunc("deviceState")
+            m.assertFalse(sample.ended)
+            m.assertTrue(sample.advancing)
+        end sub
+
+        @it("offers what it would skip by itself while in a group, and skips it again once it leaves")
+        sub _()
+            always = { introSkipMode: "always", autoSkipRecap: true, autoSkipCredits: true }
+            cases = [
+                { intro: true, profile: true, ends: 70 },
+                { profile: true, ends: 60 },
+                { recapEnd: 30, credits: true, profile: true, ends: 90 }
+            ]
+            for each marker in cases
+                alone = m.playingOff()
+                alone.callFunc("probeLatePreferences", always)
+                m.assertEqual(Int(alone.callFunc("probeRecap", marker).sought), marker.ends)
+                node = m.playingOff()
+                node.grouped = true
+                node.callFunc("probeLatePreferences", always)
+                view = node.callFunc("probeRecap", marker)
+                m.assertInvalid(view.sought)
+                m.assertTrue(view.pill or view.intro)
+                node.grouped = false
+                left = node.callFunc("probeCreditsView").sought
+                m.assertNotInvalid(left)
+                if left <> invalid then m.assertEqual(Int(left), marker.ends)
+            end for
+        end sub
+
+        @it("announces the viewer's own Play and Pause, never one a phone or the group sent")
+        sub _()
+            node = m.player()
+            node.callFunc("probeStart", { subtitle: { mode: "off" }, captionMode: "Off", carried: [], seekable: true })
+            node.callFunc("probeVideoState", "playing")
+            m.assertTrue(node.callFunc("remoteCommand", { name: "pause", sessionId: "s-1" }).ok)
+            m.assertEqual(node.viewerTransport, "")
+            node.callFunc("probePlayKey", "playing")
+            m.assertEqual(node.viewerTransport, "pause")
+            node.callFunc("probePlayKey", "paused")
+            m.assertEqual(node.viewerTransport, "play")
+        end sub
+
         @describe("commands")
+
+        @it("settles a paused seek after the viewer resumes before the landing")
+        sub _()
+            node = m.player()
+            node.callFunc("probeStart", { subtitle: { mode: "off" }, captionMode: "Off", carried: [], seekable: true })
+            node.callFunc("probeVideoState", "paused")
+            m.assertTrue(node.callFunc("remoteCommand", { name: "seek", seconds: 81, sessionId: "s-1" }).ok)
+            m.assertTrue(node.callFunc("remoteCommand", { name: "play", sessionId: "s-1" }).ok)
+            node.callFunc("probeVideoState", "playing")
+            m.assertTrue(node.callFunc("deviceState").seeking)
+            node.callFunc("probeVideoPosition", 77)
+            settled = node.callFunc("deviceState")
+            m.assertFalse(settled.seeking)
+            m.assertFalse(settled.body.paused)
+            m.assertEqual(settled.body.position, 77#)
+        end sub
+
+        @it("keeps a seek pending through playing until the first settled Video position")
+        sub _()
+            node = m.player()
+            node.callFunc("probeStart", { subtitle: { mode: "off" }, captionMode: "Off", carried: [], seekable: true })
+            m.assertTrue(node.callFunc("remoteCommand", { name: "seek", seconds: 81, sessionId: "s-1" }).ok)
+            node.callFunc("probeVideoState", "playing")
+            m.assertTrue(node.callFunc("deviceState").seeking)
+            node.callFunc("probeVideoPosition", 75)
+            settled = node.callFunc("deviceState")
+            m.assertFalse(settled.seeking)
+            m.assertEqual(settled.seekSequence, 1)
+            m.assertEqual(settled.body.position, 75#)
+            node.callFunc("probeViewerSeek", 120)
+            m.assertEqual(node.callFunc("deviceState").seekSequence, 2)
+        end sub
+
+        @it("settles a paused local seek from the new position without waiting for Play")
+        sub _()
+            node = m.player()
+            node.callFunc("probeStart", { subtitle: { mode: "off" }, captionMode: "Off", carried: [], seekable: true })
+            node.callFunc("probeVideoState", "paused")
+            m.assertTrue(node.callFunc("remoteCommand", { name: "seek", seconds: 81, sessionId: "s-1" }).ok)
+            m.assertTrue(node.callFunc("deviceState").seeking)
+            node.callFunc("probeVideoPosition", 75)
+            sample = node.callFunc("deviceState")
+            m.assertFalse(sample.seeking)
+            m.assertTrue(sample.body.paused)
+            m.assertEqual(sample.body.position, 75#)
+        end sub
+
+        @it("waits for the replacement load to pause and reports its source position even without another tick")
+        sub _()
+            node = m.player()
+            node.callFunc("probeStart", { subtitle: { mode: "off" }, captionMode: "Off", carried: [], seekable: true, reanchor: true })
+            node.callFunc("probeVideoState", "paused")
+            m.assertTrue(node.callFunc("remoteCommand", { name: "seek", seconds: 81, sessionId: "s-1" }).ok)
+            node.callFunc("probeVideoPosition", 10)
+            m.assertTrue(node.callFunc("deviceState").seeking)
+            load = node.callFunc("probeSeekPlan", tests.remuxPlan("plan:anchor", "v3:anchor", 70#, 81#))
+            m.assertFalse(load.autoplay)
+            node.callFunc("probeVideoState", "playing")
+            node.callFunc("probeVideoPosition", 12)
+            m.assertTrue(node.callFunc("deviceState").seeking)
+            node.callFunc("probeVideoState", "paused")
+            sample = node.callFunc("deviceState")
+            m.assertFalse(sample.seeking)
+            m.assertTrue(sample.body.paused)
+            m.assertEqual(sample.body.position, 82#)
+        end sub
+
+        @it("counts the time the video stands still, buffering or paused, for a group's landings")
+        sub _()
+            node = m.player()
+            node.callFunc("probeStart", { subtitle: { mode: "off" }, captionMode: "Off", carried: [], seekable: true })
+            node.callFunc("probeElapse", 0)
+            node.callFunc("probeVideoState", "playing")
+            before = node.callFunc("deviceState").stillMs
+            for each state in ["buffering", "paused"]
+                node.callFunc("probeElapse", 1000)
+                node.callFunc("probeVideoState", state)
+                node.callFunc("probeElapse", 3000)
+            end for
+            m.assertEqual(node.callFunc("deviceState").stillMs - before, 7000)
+            node.callFunc("probeVideoState", "playing")
+            node.callFunc("probeElapse", 5000)
+            m.assertEqual(node.callFunc("deviceState").stillMs - before, 7000)
+        end sub
+
+        @it("rejects a delayed control from a replaced playback session")
+        sub _()
+            node = m.playingOff()
+            outcome = node.callFunc("remoteCommand", { name: "set_muted", enabled: true, sessionId: "old" })
+            m.assertFalse(outcome.ok)
+            m.assertFalse(node.callFunc("remoteState").isMuted)
+        end sub
+
+
+        @it("keeps each visible offer stable and consumes it exactly once")
+        sub _()
+            node = m.playingOff()
+            node.callFunc("probeCredits", { next: true })
+            actions = node.callFunc("remoteState").contextActions
+            m.assertNotInvalid(actions)
+            if actions = invalid then return
+            m.assertEqual(actions.Count(), 1)
+            m.assertEqual(actions[0].name, "skip_credits")
+            command = { name: "context_action", value: actions[0].id, sessionId: "s-1" }
+            m.assertEqual(node.callFunc("remoteState").contextActions[0].id, command.value)
+            m.assertTrue(node.callFunc("remoteCommand", command).ok)
+            m.assertFalse(node.callFunc("remoteCommand", command).ok)
+            panel = node.callFunc("remoteState").contextActions
+            m.assertEqual(panel.Count(), 2)
+            m.assertEqual(panel[0].name, "keep_watching")
+            m.assertEqual(panel[1].name, "play_next")
+            m.assertEqual(panel[1].remainingSeconds, 10)
+            m.assertTrue(node.callFunc("remoteCommand", { name: "context_action", value: panel[0].id }).ok)
+            m.assertFalse(node.callFunc("remoteCommand", { name: "context_action", value: panel[1].id }).ok)
+            m.assertFalse(node.callFunc("probeCreditsView").upNext)
+        end sub
+
+        @it("invalidates a skipped range even if the same pill comes straight back")
+        sub _()
+            node = m.playingOff()
+            node.callFunc("probeRecap", { intro: true })
+            actions = node.callFunc("remoteState").contextActions
+            m.assertNotInvalid(actions)
+            if actions = invalid then return
+            m.assertEqual(actions[0].name, "skip_intro")
+            node.callFunc("probeSkipPosition", 500)
+            node.callFunc("probeRecap", { intro: true })
+            m.assertFalse(node.callFunc("remoteCommand", { name: "context_action", value: actions[0].id }).ok)
+        end sub
+
+        @it("does not reissue a skip during the seek it just started")
+        sub _()
+            node = m.playingOff()
+            node.callFunc("probeRecap", { autoSkip: false })
+            offer = node.callFunc("remoteState").contextActions[0]
+            m.assertEqual(offer.name, "skip_recap")
+            press = { name: "context_action", value: offer.id }
+            m.assertTrue(node.callFunc("remoteCommand", press).ok)
+            node.callFunc("probeSkipPosition", 40)
+            m.assertEqual(node.callFunc("remoteState").contextActions, [])
+            m.assertFalse(node.callFunc("remoteCommand", press).ok)
+        end sub
+
+        @it("refuses Stop for a different title before touching its player")
+        sub _()
+            node = m.playingOff()
+            m.assertFalse(node.callFunc("remoteCommand", { name: "stop", sessionId: "other" }).ok)
+            m.assertEqual(node.callFunc("remoteState").sessionId, "s-1")
+        end sub
 
         @it("changes the subtitle as the track list does")
         sub _()

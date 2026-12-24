@@ -97,8 +97,27 @@ function probeStart(args as Object) as Object
     m.firstPlan = false
     if args.DoesExist("listed") then probeRokuLists(args.listed)
     selectSubtitle(path)
+    if util.isTrue(args.seekable)
+        if util.isTrue(args.reanchor) then m.state.plan.timeline.can_seek_anywhere = false
+        m.current.fields = {}
+        return probeView()
+    end if
     m.state.mutation = { kind: "replan", command: { type: "replan", replan_request_id: "probe-busy" }, request: { rank: 3, op: "quality_change" }, bodyText: invalid, tries: 0, retryAt: invalid, conflictRetried: false, reconnect: false }
     return probeView()
+end function
+
+' Adopt the server's response, then mount the load without fetching media.
+function probeSeekPlan(plan as Object) as Object
+    decision = { protocol_version: 3, outcome: "playable", session_id: "s-1", server_features: [], playback_plan: plan }
+    event = { type: "replanResult", replan_request_id: m.state.mutation.command.replan_request_id, kind: "ok", decision: decision }
+    for each command in playback.session.reduce(m.state, event, m.env)
+        if command.type = "load"
+            m.activeLoad = command.load
+            if not command.autoplay then m.pauseLoad = command.load
+            return command
+        end if
+    end for
+    return {}
 end function
 
 ' In place of the player's, which asks the scene's account session.
@@ -808,7 +827,8 @@ end function
 ' profile's auto-skip as args.autoSkip says, and with args.credits also
 ' credits from 30 s to 90 s of the 2600 s file over it, playing at 40 s,
 ' inside both; with args.intro, an intro from 20 s to 70 s over them, in
-' always mode with args.always, else ask; else none. The clock stops, so
+' always mode with args.always, else ask; else none. With args.profile the
+' preferences decide what skips by itself, as begin has it. The clock stops, so
 ' only probeCountdown moves the pills' timers. Gives probeCreditsView().
 function probeRecap(args as Object) as Object
     probeElapse(0)
@@ -818,11 +838,12 @@ function probeRecap(args as Object) as Object
     if util.isTrue(args.credits) then segments.Push({ kind: "credits", start_seconds: 30, end_seconds: 90 })
     if util.isTrue(args.intro) then segments.Push({ kind: "intro", start_seconds: 20, end_seconds: 70 })
     m.markers = playback.markers.parse(segments)
-    introMode = playback.skipIntro.ASK
-    if util.isTrue(args.always) then introMode = playback.skipIntro.ALWAYS
-    if util.isTrue(args.intro) then m.skip = playback.skipIntro.create(introMode, m.markers)
-    m.recap = playback.skipRecap.create(util.isTrue(args.autoSkip), m.markers)
-    m.credits = playback.skipCredits.create(false, m.markers, 2600)
+    skips = { intro: playback.skipIntro.ASK, recap: util.isTrue(args.autoSkip), credits: false }
+    if util.isTrue(args.always) then skips.intro = playback.skipIntro.ALWAYS
+    if util.isTrue(args.profile) then skips = autoSkips()
+    if util.isTrue(args.intro) then m.skip = playback.skipIntro.create(skips.intro, m.markers)
+    m.recap = playback.skipRecap.create(skips.recap, m.markers)
+    m.credits = playback.skipCredits.create(skips.credits, m.markers, 2600)
     ' As the Video node's observers give them, through Skip Intro's reducer.
     runSkip({ type: "player", state: "playing" })
     runSkip({ type: "position", seconds: 40 })

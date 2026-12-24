@@ -33,11 +33,96 @@ namespace tests
         ' A receiver with one connection, c1, that said hello.
         function connected(fields = {} as Object) as Object
             state = silocontrol.receiver.create(m.config())
-            state.stateText = silocontrol.protocol.state(silocontrol.state.idle())
+            silocontrol.receiver.setState(state, silocontrol.state.idle())
             silocontrol.receiver.accepted(state, "c1", "10.20.30.50:-1", 0)
             silocontrol.receiver.frame(state, "c1", m.hello(fields), 10)
             return state
         end function
+
+        @describe("negotiated controls")
+
+        @it("sends actions and ordered state only to peers that negotiated them")
+        sub _()
+            state = m.connected({ "features": ["context_actions_v1", "command_receipt_v1"] })
+            body = silocontrol.state.build({ contextActions: [{ "name": "skip_intro", "id": "offer" }] })
+            sent = silocontrol.receiver.setState(state, body)
+            first = ParseJson(sent[0].text).state
+            m.assertEqual(first.revision, 2)
+            m.assertEqual(first.contextActions, [{ name: "skip_intro", id: "offer" }])
+            silocontrol.receiver.accepted(state, "c2", "10.20.30.51", 11)
+            late = silocontrol.receiver.frame(state, "c2", m.hello({ "deviceId": "other" }), 12)
+            legacy = ParseJson(late[0].text).state
+            m.assertFalse(legacy.DoesExist("contextActions"))
+            m.assertFalse(legacy.DoesExist("revision"))
+            sent = silocontrol.receiver.setState(state, silocontrol.state.idle())
+            for each action in sent
+                if action.id = "c1" then m.assertEqual(ParseJson(action.text).state.revision, 3)
+            end for
+        end sub
+
+        @it("deduplicates controls per connection and replays the original receipt")
+        sub _()
+            state = m.connected({ "features": ["context_actions_v1", "command_receipt_v1"] })
+            frame = FormatJson({ type: "control", control: { name: "context_action", value: "skip", "commandId": "a" } })
+            m.assertEqual(m.kinds(silocontrol.receiver.frame(state, "c1", frame, 20)), ["emit:control"])
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", frame, 21), [])
+            result = silocontrol.receiver.receipt(state, "c1", "a", false, "command_failed")
+            m.assertEqual(m.kinds(result), ["send:c1:command_receipt"])
+            m.assertEqual(ParseJson(result[0].text).commandReceipt, { commandId: "a", accepted: false, code: "command_failed" })
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", frame, 22), result)
+            m.assertEqual(silocontrol.receiver.frame(m.connected(), "c1", frame, 20), [])
+        end sub
+
+        @it("keeps a pending or accepted receipt when duplicate retries spend the command budget")
+        sub _()
+            state = m.connected({ "features": ["command_receipt_v1"] })
+            frame = FormatJson({ type: "control", control: { name: "pause", "commandId": "a", "sessionId": "one" } })
+            m.assertEqual(m.kinds(silocontrol.receiver.frame(state, "c1", frame, 20)), ["emit:control"])
+            for i = 1 to 39
+                silocontrol.receiver.frame(state, "c1", frame, 20)
+            end for
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", frame, 20), [])
+            reply = silocontrol.receiver.receipt(state, "c1", "a", true, "", "one")
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", frame, 20), reply)
+            other = FormatJson({ type: "control", control: { name: "pause", "commandId": "a", "sessionId": "two" } })
+            denied = silocontrol.receiver.frame(state, "c1", other, 20)
+            m.assertEqual(ParseJson(denied[0].text).commandReceipt.code, "rate_limited")
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", other, 1020), denied)
+        end sub
+
+        @it("replays the refusal of an action it never negotiated once retries spend the budget")
+        sub _()
+            state = m.connected({ "features": ["command_receipt_v1"] })
+            frame = FormatJson({ type: "control", control: { name: "context_action", value: "skip", "commandId": "a" } })
+            refused = silocontrol.receiver.frame(state, "c1", frame, 20)
+            m.assertEqual(ParseJson(refused[0].text).commandReceipt.code, "command_failed")
+            for i = 1 to 45
+                silocontrol.receiver.frame(state, "c1", frame, 20)
+            end for
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", frame, 20), refused)
+        end sub
+
+        @it("retains accepted and pending actions when rejected commands fill the receipt history")
+        sub _()
+            state = m.connected({ "features": ["command_receipt_v1"] })
+            accepted = FormatJson({ type: "control", control: { name: "pause", "commandId": "accepted" } })
+            pending = FormatJson({ type: "control", control: { name: "play", "commandId": "pending" } })
+            silocontrol.receiver.frame(state, "c1", accepted, 20)
+            reply = silocontrol.receiver.receipt(state, "c1", "accepted", true, "")
+            for i = 1 to 39
+                silocontrol.receiver.frame(state, "c1", pending, 20)
+            end for
+            for i = 1 to 80
+                frame = FormatJson({ type: "control", control: { name: "play", "commandId": i.ToStr() } })
+                silocontrol.receiver.frame(state, "c1", frame, 20)
+            end for
+            last = FormatJson({ type: "control", control: { name: "play", "commandId": "last" } })
+            denied = silocontrol.receiver.frame(state, "c1", last, 20)
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", last, 1020), denied)
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", accepted, 1020), reply)
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", pending, 1020), [])
+            m.assertTrue(state.controllers.c1.receipts.Count() <= 64)
+        end sub
 
         @describe("connecting")
 
@@ -51,7 +136,7 @@ namespace tests
         @it("sends its hello at once, then state and connected after a matching hello")
         sub _()
             state = silocontrol.receiver.create(m.config())
-            state.stateText = silocontrol.protocol.state(silocontrol.state.idle())
+            silocontrol.receiver.setState(state, silocontrol.state.idle())
             m.assertEqual(m.kinds(silocontrol.receiver.accepted(state, "c1", "10.20.30.50", 0)), ["send:c1:hello", "emit:controllers"])
             m.assertEqual(m.kinds(silocontrol.receiver.frame(state, "c1", m.hello(), 10)), ["send:c1:state", "emit:connected", "emit:controllers"])
             m.assertTrue(state.controllers.c1.authorized)
@@ -78,7 +163,7 @@ namespace tests
             config = m.config()
             config.serverIdentity = ""
             state = silocontrol.receiver.create(config)
-            state.stateText = silocontrol.protocol.state(silocontrol.state.idle())
+            silocontrol.receiver.setState(state, silocontrol.state.idle())
             silocontrol.receiver.accepted(state, "c1", "10.20.30.50:-1", 0)
             silocontrol.receiver.frame(state, "c1", m.hello({ "serverId": silocontrol.protocol.serverId("http://192.168.1.5:8096"), "serverIdentity": "dep-1" }), 10)
             m.assertFalse(state.controllers.c1.authorized)
@@ -86,6 +171,22 @@ namespace tests
             m.assertEqual(m.kinds(silocontrol.receiver.configure(state, config)), ["send:c1:state", "emit:connected", "emit:controllers"])
             m.assertTrue(state.controllers.c1.authorized)
             m.assertEqual(silocontrol.receiver.configure(state, config), [])
+        end sub
+
+        @it("replays the refusal of a command sent before the phone was authorized")
+        sub _()
+            state = m.connected({ "serverId": silocontrol.protocol.serverId("http://192.168.1.5:8096"), "serverIdentity": "dep-2", "features": ["command_receipt_v1"] })
+            m.assertFalse(state.controllers.c1.authorized)
+            frame = FormatJson({ type: "control", control: { name: "stop", "commandId": "a" } })
+            refused = silocontrol.receiver.frame(state, "c1", frame, 20)
+            m.assertEqual(ParseJson(refused[0].text).commandReceipt.code, "unauthorized")
+            silocontrol.receiver.frame(state, "c1", frame, 25)
+            m.assertEqual(state.controllers.c1.receipts.Count(), 1)
+            config = m.config()
+            config.serverIdentity = "dep-2"
+            silocontrol.receiver.configure(state, config)
+            m.assertTrue(state.controllers.c1.authorized)
+            m.assertEqual(silocontrol.receiver.frame(state, "c1", frame, 30), refused)
         end sub
 
         @it("refuses a hello without v2 or a server, with its close reason")
@@ -167,7 +268,7 @@ namespace tests
         @it("marks state and ping sends for ControlTask's queue")
         sub _()
             state = m.connected()
-            sent = silocontrol.receiver.setState(state, silocontrol.protocol.state(silocontrol.state.idle()))
+            sent = silocontrol.receiver.setState(state, silocontrol.state.idle())
             m.assertTrue(sent[0].state)
             sent = silocontrol.receiver.tick(state, 3000)
             m.assertTrue(sent[0].ping)
@@ -195,6 +296,22 @@ namespace tests
             m.assertTrue(state.controllers.c1.handingOff)
             silocontrol.receiver.sendTo(state, "c1", silocontrol.protocol.handoffCancel("r1", "handoff_failed", "no"), true)
             m.assertFalse(state.controllers.c1.handingOff)
+        end sub
+
+        @it("forwards an approval only from a phone that advertised the hint")
+        sub _()
+            hint = FormatJson({ "type": "handoff_approved", "v": 2, "handoffApproved": { "requestId": "r1" } })
+            offer = FormatJson({ "type": "handoff_offer", "v": 2, "handoffOffer": { "requestId": "r1", "serverId": "s1", "serverURL": "https://silo.example", "profileId": "p1" } })
+            old = m.connected()
+            silocontrol.receiver.frame(old, "c1", offer, 20)
+            m.assertEqual(m.kinds(silocontrol.receiver.frame(old, "c1", hint, 25)), [])
+            state = m.connected({ "features": ["handoff_approved"] })
+            silocontrol.receiver.frame(state, "c1", offer, 20)
+            sent = silocontrol.receiver.frame(state, "c1", hint, 25)
+            m.assertEqual(m.kinds(sent), ["emit:handoffApproved"])
+            if sent.Count() > 0 then m.assertEqual(sent[0].event.payload.requestId, "r1")
+            bad = FormatJson({ "type": "handoff_approved", "v": 2, "handoffApproved": {} })
+            m.assertEqual(silocontrol.protocol.decode(bad).kind, "invalid")
         end sub
 
         @it("answers an offer before hello with version_unsupported")
@@ -228,7 +345,7 @@ namespace tests
             state = m.connected()
             silocontrol.receiver.accepted(state, "c2", "10.0.0.161", 0)
             silocontrol.receiver.frame(state, "c2", m.hello({ "deviceId": "phone-2", "serverId": "x", "features": [] }), 10)
-            m.assertEqual(m.kinds(silocontrol.receiver.setState(state, silocontrol.protocol.state(silocontrol.state.idle()))), ["send:c1:state"])
+            m.assertEqual(m.kinds(silocontrol.receiver.setState(state, silocontrol.state.idle())), ["send:c1:state"])
             actions = silocontrol.receiver.closeAll(state, "tv_disconnected")
             closes = []
             for each action in actions

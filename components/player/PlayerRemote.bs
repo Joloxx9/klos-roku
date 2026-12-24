@@ -10,6 +10,70 @@ import "pkg:/source/util/values.bs"
 ' as it does for the Roku remote; the player never hands the Video node to
 ' the receiver.
 
+' A server output uses plan identities. A phone on the LAN sees the
+' menu ordinals instead. Never publish a borrowed profile or a room.
+function deviceState() as Object
+    sample = { ready: false, failed: m.errorVisible }
+    if util.isObject(m.wanted) and util.isObject(m.wanted.transfer)
+        sample.transferId = m.wanted.transfer.id
+        sample.transferOperation = m.wanted.transfer.operation_id
+    end if
+    if m.leaving or inParty() then return sample
+    ' The video ran out and Up Next holds the player, or the player is on
+    ' its way to the next item. Neither has a session to report.
+    sample.ended = m.videoEnded and m.advance = invalid
+    sample.advancing = not m.errorVisible and deviceAdvancing()
+    ' Any seek closes Up Next as Keep Watching does (viewerSeek).
+    sample.upNext = m.upNext <> invalid and (m.upNext.open or m.upNext.finished)
+    if m.intent <> invalid then sample.title = m.intent.title
+    if m.state = invalid or m.state.attempt = invalid then return sample
+    sample.attempt = m.state.attempt.id
+    if m.errorVisible or m.state.plan = invalid or not m.titlePlayed then return sample
+    sample.ready = m.state.phase = "active" and util.text(m.state.attempt.sessionId) <> ""
+    plan = m.state.plan.data
+    sample.inPlace = watchparty.player.planInPlace(plan)
+    sample.file = util.text(plan.effective_media_file_id)
+    if sample.file = "" then sample.file = m.intent.fileId
+    sample.seekSequence = m.seekSequence
+    sample.seeking = util.isTrue(m.deviceSeek) or util.isTrue(m.state.player.seeking) or util.isNumber(m.state.seekTarget)
+    sample.playing = m.video.state = "playing"
+    sample.stillMs = m.stillMs
+    if m.stillSince <> invalid then sample.stillMs = sample.stillMs + m.env.now() - m.stillSince
+    body = {
+        session_id: m.state.attempt.sessionId,
+        content_id: m.itemId,
+        position: playback.values.roundMs(m.state.player.position),
+        paused: m.video.state = "paused" or util.isTrue(m.state.player.paused)
+    }
+    if util.isNumber(m.state.seekTarget) then body.position = playback.values.roundMs(m.state.seekTarget)
+    if util.isObject(plan.selected_tracks) and util.isObject(plan.selected_tracks.audio) and util.text(plan.selected_tracks.audio.id) <> "" then body.audio_track_id = plan.selected_tracks.audio.id
+    ' Roku's caption mode hides a track on this screen alone. It also sets a
+    ' burned in track aside (followCaptions). The next screen gets either.
+    subtitle = playback.media.selectedSubtitle(plan)
+    if subtitle = "" and m.burnWanted <> invalid then subtitle = util.text(m.burnWanted.id)
+    body.subtitles_off = subtitle = ""
+    if subtitle <> "" then body.subtitle_track_id = subtitle
+    sample.body = body
+    return sample
+end function
+
+' From onVideoState: how long this player's video has stood still, paused
+' or buffering, in all.
+sub noteStill(videoState as String)
+    if videoState <> "playing"
+        if m.stillSince = invalid then m.stillSince = m.env.now()
+    else if m.stillSince <> invalid
+        m.stillMs = m.stillMs + m.env.now() - m.stillSince
+        m.stillSince = invalid
+    end if
+end sub
+
+function deviceAdvancing() as Boolean
+    if m.advance <> invalid then return true
+    if m.state = invalid or not m.titlePlayed then return nav.player.carryOf(m.wanted) <> invalid
+    return m.videoEnded and m.upNext <> invalid and (m.upNext.countdown <> invalid or shuffleAdvancing())
+end function
+
 ' What a phone sees, as silocontrol.state.build's snapshot.
 function remoteState() as Object
     snapshot = { contentId: m.itemId, title: "Loading", isLoading: true, isMuted: partyViewerMuted() }
@@ -41,9 +105,9 @@ function remoteState() as Object
     if runtime = invalid then runtime = m.intent.runtime
     snapshot.duration = runtime
     videoState = m.video.state
-    snapshot.isPlaying = videoState = "playing"
+    snapshot.isPlaying = m.titlePlayed and videoState = "playing"
     snapshot.isBuffering = videoState = "buffering"
-    snapshot.isLoading = m.flags.starting or m.state.plan = invalid
+    snapshot.isLoading = not m.errorVisible and (not m.titlePlayed or m.flags.starting or m.state.plan = invalid)
     if m.errorVisible then snapshot.error = m.errorTitle.text
     pick = remoteNext()
     snapshot.hasNextEpisode = pick <> invalid
@@ -53,10 +117,78 @@ function remoteState() as Object
     if m.state.plan <> invalid then plan = m.state.plan.data
     snapshot.Append(silocontrol.state.fromOptions(playback.options.model(optionsState(), optionsWords()), subtitleIndexes(plan)))
     snapshot.isQualitySwitching = switchingQuality()
+    snapshot.contextActions = remoteOffers()
     return snapshot
 end function
 
-' The item Up Next would play next, or invalid.
+' Build the actual visible choices again on press. A marker disappearing,
+' a different episode or a new player invalidates the old choice, even
+' when a phone missed the intervening state.
+function remoteOffers() as Object
+    offers = []
+    maySkip = not inParty() or silocontrol.policy.partyControl("seek", m.party.sync).outcome = "transport"
+    if m.state = invalid or m.leaving or m.errorVisible or not m.titlePlayed or not maySkip
+        m.remoteOffers = invalid
+        return offers
+    end if
+    panel = m.upNextPanel
+    if not inParty() and panel <> invalid and panel.visible
+        pick = remoteNext()
+        item = ""
+        if pick <> invalid then item = util.text(pick.itemId)
+        if not panel.ended then remoteOffer(offers, "keep_watching", item)
+        if panel.pickKind = "item" and not panel.busy and item <> "" then remoteOffer(offers, "play_next", item, panel.countdown)
+    else if m.skipButton.visible and m.skip <> invalid
+        pill = playback.skipOffer.pill(m.skip)
+        if pill <> invalid and pill.mode = playback.skipIntro.SKIP then remoteOffer(offers, "skip_intro", pill.key)
+    else if m.segmentButton.visible
+        kind = segmentKind()
+        pill = invalid
+        if kind = "recap" then pill = playback.skipOffer.pill(m.recap)
+        if kind = "credits" then pill = playback.skipOffer.pill(m.credits)
+        if pill <> invalid then remoteOffer(offers, "skip_" + kind, pill.key)
+    end if
+    retained = {}
+    for each offer in offers
+        retained[offer.name] = m.remoteOffers[offer.name]
+    end for
+    m.remoteOffers = retained
+    return offers
+end function
+
+sub remoteOffer(offers as Object, name as String, target as String, countdown = -1 as Float)
+    if m.remoteOffers = invalid then m.remoteOffers = {}
+    session = ""
+    if m.state.attempt <> invalid then session = util.text(m.state.attempt.sessionId)
+    prior = m.remoteOffers[name]
+    if prior = invalid or prior.session <> session or prior.target <> target
+        prior = { id: m.env.uuid(), session: session, target: target }
+        m.remoteOffers[name] = prior
+    end if
+    choice = { "id": prior.id, "name": name }
+    if countdown >= 0 then choice.AddReplace("remainingSeconds", -Int(-countdown))
+    offers.Push(choice)
+end sub
+
+function remoteActivate(id as String) as Object
+    for each choice in remoteOffers()
+        if choice.id = id
+            m.remoteOffers = invalid
+            if choice.name = "skip_intro"
+                activateSkip()
+            else if choice.name = "keep_watching"
+                upNextStay("keepWatching")
+            else if choice.name = "play_next"
+                runUpNext({ type: "playNow" })
+            else
+                activateSegment()
+            end if
+            return remoteDone()
+        end if
+    end for
+    return remoteFailed("command_failed", "This action is no longer available.")
+end function
+
 ' track_id to combined_index for the plan's subtitle inventory, the
 ' ordinal phones name a subtitle by.
 function subtitleIndexes(plan as Dynamic) as Object
@@ -71,6 +203,10 @@ end function
 ' message }; code is the SiloControl error code when ok is false.
 function remoteCommand(command as Object) as Object
     name = util.text(command.name)
+    if util.text(command.sessionId) <> ""
+        if m.state = invalid or m.state.attempt = invalid or command.sessionId <> m.state.attempt.sessionId then return remoteFailed("command_failed", "Playback has changed.")
+    end if
+    if name = "context_action" then return remoteActivate(util.text(command.value))
     ' In a Watch Party a phone has the room's permissions
     ' (docs/watch-party.md section 9).
     if inParty()
@@ -105,7 +241,7 @@ function remoteCommand(command as Object) as Object
         if not util.isNumber(command.seconds) then return remoteFailed("command_failed", "No position to seek to.")
         seconds = command.seconds
         if seconds < 0 then seconds = 0
-        viewerSeek(seconds)
+        viewerSeek(seconds, false, m.state.player.paused and util.text(command.sessionId) <> "")
     else if name = "play_next"
         ' The path Play Now takes on the Roku remote: a shuffle's pick
         ' advances the shuffle first (advanceTo).
