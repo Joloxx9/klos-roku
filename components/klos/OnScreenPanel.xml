@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kłos: who is on screen, at the player's top right while it is paused with
+     its controls up. Never takes focus. Player.bs gives it the file's data
+     (klos.onscreen), the position, and when it may show. -->
+<component name="OnScreenPanel" extends="Group">
+    <interface>
+        <!-- From klos.onscreen.settle; {} for none. -->
+        <field id="data" type="assocarray" onChange="draw" />
+        <!-- Source seconds. -->
+        <field id="position" type="float" onChange="draw" />
+        <field id="active" type="boolean" onChange="draw" />
+    </interface>
+    <script type="text/brighterscript" uri="pkg:/components/klos/OnScreenPanel.bs" />
+    <children>
+        <Group id="card" visible="false">
+            <Poster id="fill" />
+            <Label id="heading" />
+            <Group id="rows" />
+        </Group>
+    </children>
+</component>

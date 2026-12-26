@@ -31,6 +31,7 @@ import "pkg:/source/playback/trickplay.bs"
 import "pkg:/source/playback/trickplayFetch.bs"
 import "pkg:/source/playback/upNext.bs"
 import "pkg:/source/playback/video.bs"
+import "pkg:/source/klos/onscreen.bs"
 import "pkg:/source/watchparty/catchup.bs"
 import "pkg:/source/util/i18n.bs"
 import "pkg:/source/util/log.bs"
@@ -307,6 +308,8 @@ sub init()
     m.optionsLayer = m.top.findNode("optionsLayer")
     m.upNextLayer = m.top.findNode("upNextLayer")
     m.preview = m.top.findNode("preview")
+    m.onScreen = m.top.findNode("onScreen")
+    m.onScreenFetch = invalid
     m.preview.observeField("manifest", "sharePreviews")
     m.preview.observeField("tier", "sharePreviews")
     m.preview.span = [theme.player.LEFT, theme.player.RIGHT]
@@ -641,6 +644,8 @@ sub onRelease()
     stopMediaTask()
     ' AppScene releases the owner, and with it the manifest read.
     playback.trickplay.cancel(m.previewFetch)
+    klos.onscreen.cancel(m.onScreenFetch)
+    m.onScreen.active = false
     m.preview.active = false
     m.preview.manifest = {}
     #if debug
@@ -2914,6 +2919,7 @@ sub dispatchControls(event as Object)
     m.overlay.scrubbing = scrubbing
     m.overlay.rate = c.rate
     updatePreview()
+    updateOnScreen()
     wake = playback.controls.nextWake(c)
     m.controlsTimer.control = "stop"
     if wake = invalid then return
@@ -3400,6 +3406,28 @@ end sub
 sub onPreviewRefresh()
     if m.closed or not m.preview.refresh or m.previewFetch = invalid then return
     readPreviews()
+end sub
+
+' Kłos: who is on screen, while the controls show over a paused picture. The
+' first pause of a file reads it (klos.onscreen).
+sub updateOnScreen()
+    c = m.controls
+    active = m.overlay.paused and c.shown and not c.options and not c.upNext and not playback.controls.isScrubbing(c)
+    active = active and not inParty() and not m.errorVisible and m.bufferingPill.kind = "" and m.previewFileId <> ""
+    if active
+        if m.onScreenFetch = invalid or m.onScreenFetch.fileId <> m.previewFileId
+            m.onScreen.data = {}
+            m.onScreenFetch = klos.onscreen.fetch(m.onScreenFetch, m.top.owner, m.itemId, m.previewFileId, serverBase(), "onOnScreenData")
+        end if
+        m.onScreen.position = m.overlay.position
+    end if
+    if m.onScreen.active <> active then m.onScreen.active = active
+end sub
+
+sub onOnScreenData(event as Object)
+    if m.closed then return
+    data = klos.onscreen.settle(m.onScreenFetch, event.getRoSGNode())
+    if data <> invalid then m.onScreen.data = data
 end sub
 
 ' The preview shows while the viewer scrubs, at its position: with the

@@ -1,0 +1,43 @@
+namespace tests
+
+    ' Who is on screen (source/klos/onscreen.bs): the parse and the people of
+    ' a moment.
+    @suite("klos onscreen")
+    class KlosOnScreenTests extends rooibos.BaseTestSuite
+
+        function parsed() as Object
+            body = ParseJson(`{"file_id":"42","people":[{"id":"7","name":"Cary Grant","character":"Walter","photo_url":"/artwork/a.jpg"},{"name":"Rosalind Russell"}],"segments":[{"start":10.5,"end":20,"people":[1]},{"start":20,"end":30,"people":[0,1,9]}]}`)
+            return klos.onscreen.parse(body, "https://media.example:8443")
+        end function
+
+        function names(people as Object) as String
+            out = ""
+            for each person in people
+                out = out + person.name + ";"
+            end for
+            return out
+        end function
+
+        ' ----------------------------------------------------------------------
+        @describe("people")
+        ' ----------------------------------------------------------------------
+
+        @it("names the people of the moment")
+        sub _()
+            data = m.parsed()
+            m.assertEqual(m.names(klos.onscreen.peopleAt(data, 10, 5)), "")
+            m.assertEqual(m.names(klos.onscreen.peopleAt(data, 10.5, 5)), "Rosalind Russell;")
+            m.assertEqual(m.names(klos.onscreen.peopleAt(data, 20, 5)), "Cary Grant;Rosalind Russell;")
+            m.assertEqual(m.names(klos.onscreen.peopleAt(data, 20, 1)), "Cary Grant;")
+            m.assertEqual(m.names(klos.onscreen.peopleAt(data, 30, 5)), "")
+            m.assertEqual(m.names(klos.onscreen.peopleAt({}, 20, 5)), "")
+        end sub
+
+        @it("resolves photos against the server and refuses other bodies")
+        sub _()
+            m.assertEqual(m.parsed().people[0].photoUri, "https://media.example:8443/artwork/a.jpg")
+            m.assertInvalid(klos.onscreen.parse({ detail: "no" }, ""))
+        end sub
+
+    end class
+end namespace

@@ -16,6 +16,7 @@ import "pkg:/source/catalog/series.bs"
 import "pkg:/source/catalog/translation.bs"
 import "pkg:/source/catalog/summaries.bs"
 import "pkg:/source/playback/probe.bs"
+import "pkg:/source/klos/onscreen.bs"
 import "pkg:/source/playback/shuffle.bs"
 import "pkg:/source/playback/themeMusic.bs"
 import "pkg:/source/playback/trickplay.bs"
@@ -57,6 +58,7 @@ import "pkg:/source/util/values.bs"
 '   shuffleCapability, shuffle none           playback.shuffle's capability
 '             and fromBody (a pick's card as its fields)
 '   trickplay none                            playback.trickplay.parseManifest
+'   klosOnScreen none                        klos.onscreen.parse
 '   themeCapability, themeGrant, themeSeason none  playback.themeMusic's
 '             capability, grant (with origin), and seasonOf
 '
@@ -128,6 +130,8 @@ namespace catalog.map
             if content <> invalid and kind = catalog.kind.SEASONS then summary.seasons = rollups(body.items)
         else if kind = playback.trickplay.KIND
             summary = playback.trickplay.parseManifest(body, util.text(mapping.fileId), util.text(mapping.baseUrl))
+        else if kind = klos.onscreen.KIND
+            summary = klos.onscreen.parse(body, util.text(mapping.baseUrl))
         else if kind = playback.shuffle.KIND
             summary = playback.shuffle.fromBody(body, copy)
         else if kind = catalog.kind.WATCH

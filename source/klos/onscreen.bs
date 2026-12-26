@@ -1,0 +1,78 @@
+import "pkg:/source/api/client.bs"
+import "pkg:/source/catalog/art.bs"
+import "pkg:/source/catalog/requests.bs"
+import "pkg:/source/playback/values.bs"
+import "pkg:/source/util/values.bs"
+
+' Kłos: who of the cast is on screen in a file, and when. Only a Kłos server
+' that analysed the file has it (internal/onscreen); any other answers 404,
+' and nothing shows.
+'
+' Parsed data: { people: [{ name, character, photoUri }], segments:
+' [{ first, last, people }] }, times in source seconds, last exclusive, people
+' as positions in the first list.
+namespace klos.onscreen
+    ' ApiTask's map kind (source/catalog/map.bs).
+    const KIND = "klosOnScreen"
+
+    ' GET /api/v2/watch/{itemId}/onscreen?file_id={fileId} on a new handle of
+    ' owner, whose status calls callback. The previous fetch is cancelled.
+    function fetch(previous as Dynamic, owner as String, itemId as String, fileId as String, baseUrl as String, callback as String) as Object
+        cancel(previous)
+        path = "/api/v2/watch/" + catalog.request.segment(itemId) + "/onscreen"
+        handle = api.newHandle(owner)
+        handle.observeField("status", callback)
+        api.send(catalog.request.read(path, { file_id: fileId }, { kind: KIND, baseUrl: baseUrl }), handle)
+        return { fileId: fileId, handle: handle }
+    end function
+
+    sub cancel(previous as Dynamic)
+        if util.isObject(previous) and previous.handle <> invalid then api.cancel(previous.handle)
+    end sub
+
+    ' The data an answer on handle brought, {} for none, or invalid to ignore
+    ' it as an older fetch's.
+    function settle(current as Dynamic, handle as Object) as Dynamic
+        if not util.isObject(current) or not current.handle.isSameNode(handle) then return invalid
+        result = api.resultOf(handle)
+        if not util.isObject(result) then return invalid
+        if util.isTrue(result.ok) and util.isObject(result.body) and playback.values.isArray(result.body.segments) then return result.body
+        return {}
+    end function
+
+    ' A WatchOnScreen body as the data above, or invalid.
+    function parse(body as Dynamic, baseUrl as String) as Dynamic
+        if not util.isObject(body) or not playback.values.isArray(body.people) or not playback.values.isArray(body.segments) then return invalid
+        out = { people: [], segments: [] }
+        for each person in body.people
+            if not util.isObject(person) then return invalid
+            out.people.Push({
+                name: util.text(person.name),
+                character: util.text(person.character),
+                photoUri: catalog.art.uri(util.text(person.photo_url), baseUrl)
+            })
+        end for
+        for each entry in body.segments
+            if util.isObject(entry) and playback.values.isArray(entry.people)
+                out.segments.Push({ first: playback.values.number(entry.start, 0), last: playback.values.number(entry["end"], 0), people: entry.people })
+            end if
+        end for
+        return out
+    end function
+
+    ' The people on screen at seconds, at most limit of them.
+    function peopleAt(data as Dynamic, seconds as Dynamic, limit as Integer) as Object
+        found = []
+        if not util.isObject(data) or not playback.values.isArray(data.segments) then return found
+        for each entry in data.segments
+            if seconds < entry.first then return found
+            if seconds < entry.last
+                for each index in entry.people
+                    if found.Count() < limit and index >= 0 and index < data.people.Count() then found.Push(data.people[index])
+                end for
+                return found
+            end if
+        end for
+        return found
+    end function
+end namespace

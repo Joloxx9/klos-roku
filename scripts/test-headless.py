@@ -62,7 +62,7 @@ SHARDS = [
     # sidecar lanes and retries arrived.
     ("player-sidecars", ["player/captionSidecars.spec.bs"]),
     ("player-caption-switching", ["player/captionSwitching.spec.bs"]),
-    ("core", ["api", "deeplink", "dev", "memory", "nav", "platform"]),
+    ("core", ["api", "deeplink", "dev", "klos", "memory", "nav", "platform"]),
     ("detail", ["views/detailScreen.spec.bs", "onboarding", "storage", "theme", "util", "diagnostics", "smoke.spec.bs"]),
     ("detail-tracks", ["views/detailTracks.spec.bs", "auth"]),
     # The remote receiver probes and player prompts share their own heap.

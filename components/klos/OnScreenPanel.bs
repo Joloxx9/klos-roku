@@ -1,0 +1,78 @@
+import "pkg:/components/theme/helpers.bs"
+import "pkg:/components/theme/upNext.bs"
+import "pkg:/source/klos/onscreen.bs"
+import "pkg:/source/util/i18n.bs"
+
+' See OnScreenPanel.xml. The buffering card's glass and corner.
+const CARD_FILL = "pkg:/images/player/rounded_28_fill_$$RES$$.9.png"
+const PANEL_WIDTH = 440
+const PADDING = 28
+const HEADING_HEIGHT = 44
+const PHOTO_WIDTH = 60
+const PHOTO_HEIGHT = 80
+const ROW_HEIGHT = 96
+const TEXT_LEFT = 80
+const MAX_PEOPLE = 5
+const SOFT_COLOR = "0xFFFFFFB8"
+const PHOTO_COLOR = "0xFFFFFF1F"
+
+sub init()
+    m.card = m.top.findNode("card")
+    m.card.translation = [theme.player.RIGHT - PANEL_WIDTH, theme.player.NOTICE_TOP]
+    m.fill = m.top.findNode("fill")
+    m.fill.setFields({ uri: CARD_FILL, blendColor: theme.player.GLASS, opacity: theme.player.GLASS_OPACITY, width: PANEL_WIDTH })
+    heading = m.top.findNode("heading")
+    heading.font = theme.font(theme.textStyle.NOTICE_MESSAGE)
+    heading.color = SOFT_COLOR
+    heading.translation = [PADDING, PADDING - 6]
+    ' Silo's string files are generated, so this one word lives here.
+    heading.text = "On screen"
+    if Left(i18n.locale(), 2) = "pl" then heading.text = "Na ekranie"
+    m.rows = m.top.findNode("rows")
+    m.rows.translation = [PADDING, PADDING + HEADING_HEIGHT]
+    m.drawn = ""
+end sub
+
+sub draw()
+    people = []
+    if m.top.active then people = klos.onscreen.peopleAt(m.top.data, m.top.position, MAX_PEOPLE)
+    m.card.visible = people.Count() > 0
+    if people.Count() = 0 then return
+    ' The position ticks more often than the people change.
+    drawing = ""
+    for each person in people
+        drawing = drawing + person.name + Chr(10) + person.character + Chr(10) + person.photoUri + Chr(10)
+    end for
+    if drawing = m.drawn then return
+    m.drawn = drawing
+    m.rows.removeChildrenIndex(m.rows.getChildCount(), 0)
+    y = 0
+    for each person in people
+        addRow(person, y)
+        y = y + ROW_HEIGHT
+    end for
+    m.fill.height = PADDING + HEADING_HEIGHT + y - (ROW_HEIGHT - PHOTO_HEIGHT) + PADDING
+end sub
+
+sub addRow(person as Object, y as Integer)
+    row = m.rows.createChild("Group")
+    row.translation = [0, y]
+    backing = row.createChild("Rectangle")
+    backing.setFields({ width: PHOTO_WIDTH, height: PHOTO_HEIGHT, color: PHOTO_COLOR })
+    if person.photoUri <> ""
+        photo = row.createChild("Poster")
+        photo.setFields({ width: PHOTO_WIDTH, height: PHOTO_HEIGHT, loadWidth: PHOTO_WIDTH, loadHeight: PHOTO_HEIGHT, loadDisplayMode: "scaleToZoom" })
+        photo.uri = person.photoUri
+    end if
+    name = row.createChild("Label")
+    name.setFields({ width: PANEL_WIDTH - 2 * PADDING - TEXT_LEFT, color: theme.color.WHITE, text: person.name })
+    name.font = theme.font(theme.textStyle.NOTICE_TITLE)
+    if person.character = ""
+        name.translation = [TEXT_LEFT, 22]
+        return
+    end if
+    name.translation = [TEXT_LEFT, 4]
+    character = row.createChild("Label")
+    character.setFields({ width: PANEL_WIDTH - 2 * PADDING - TEXT_LEFT, color: SOFT_COLOR, text: person.character, translation: [TEXT_LEFT, 42] })
+    character.font = theme.font(theme.textStyle.NOTICE_MESSAGE)
+end sub

@@ -70,6 +70,8 @@
         <SkipSegmentButton id="segmentButton" />
         <!-- The buffering card at the top right; never takes focus. -->
         <BufferingPill id="bufferingPill" />
+        <!-- Kłos: who is on screen, at the top right while paused. -->
+        <OnScreenPanel id="onScreen" />
         <!-- Up Next's panel while it shows. -->
         <Group id="upNextLayer" />
         <!-- The Options panel while it is open. -->
